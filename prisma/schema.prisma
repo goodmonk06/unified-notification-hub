@@ -8,29 +8,193 @@ datasource db {
 }
 
 model NotificationChannel {
-  id        String   @id @default(uuid())
-  type      String   // email, slack, discord, line, webhook
-  name      String
-  config    Json     // チャネル固有の設定（APIキー、Webhook URL等）
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(uuid())
+  type        String   // email, slack, discord, line, webhook
+  name        String
+  description String?
+  config      Json     // チャネル固有の設定（APIキー、Webhook URL等）
+  isActive    Boolean  @default(true)
+  tags        String[] @default([])
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  logs      NotificationLog[]
+  logs             NotificationLog[]
+  groupMemberships ChannelGroupMembership[]
+  batchItems       NotificationBatchItem[]
 
   @@map("notification_channels")
 }
 
-model NotificationLog {
+model ChannelGroup {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members ChannelGroupMembership[]
+  batches NotificationBatch[]
+
+  @@map("channel_groups")
+}
+
+model ChannelGroupMembership {
   id        String   @id @default(uuid())
+  groupId   String
   channelId String
-  channel   NotificationChannel @relation(fields: [channelId], references: [id])
-  status    String   // pending, success, failed
-  payload   Json     // 送信内容
-  error     Json?    // エラー情報（失敗時）
+  priority  Int      @default(0) // Higher priority channels are tried first
   createdAt DateTime @default(now())
+
+  group   ChannelGroup        @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  channel NotificationChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, channelId])
+  @@map("channel_group_memberships")
+}
+
+model NotificationTemplate {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  subject     String?  // For email templates
+  body        String   // Template content with variables {{var}}
+  variables   String[] @default([]) // Expected variable names
+  channelType String?  // Optional: restrict to specific channel type
+  isActive    Boolean  @default(true)
+  tags        String[] @default([])
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  logs      NotificationLog[]
+  schedules NotificationSchedule[]
+
+  @@map("notification_templates")
+}
+
+model NotificationSchedule {
+  id             String    @id @default(uuid())
+  name           String
+  description    String?
+  templateId     String?
+  channelId      String?
+  groupId        String?
+  scheduleType   String    // cron, one_time, interval
+  cronExpression String?   // For cron schedules
+  scheduledAt    DateTime? // For one_time schedules
+  intervalMs     Int?      // For interval schedules (milliseconds)
+  payload        Json      // Template variables or raw message
+  isActive       Boolean   @default(true)
+  lastRunAt      DateTime?
+  nextRunAt      DateTime?
+  timezone       String    @default("UTC")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  template   NotificationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  executions ScheduleExecution[]
+
+  @@map("notification_schedules")
+  @@index([nextRunAt, isActive])
+}
+
+model ScheduleExecution {
+  id         String   @id @default(uuid())
+  scheduleId String
+  status     String   // pending, running, completed, failed
+  startedAt  DateTime @default(now())
+  completedAt DateTime?
+  error      Json?
+  result     Json?    // Summary of notifications sent
+
+  schedule NotificationSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@map("schedule_executions")
+  @@index([scheduleId, startedAt])
+}
+
+model NotificationBatch {
+  id          String    @id @default(uuid())
+  name        String?
+  description String?
+  groupId     String?
+  templateId  String?
+  status      String    @default("pending") // pending, processing, completed, failed, partial
+  totalCount  Int       @default(0)
+  successCount Int      @default(0)
+  failedCount Int       @default(0)
+  startedAt   DateTime?
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  group ChannelGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  items NotificationBatchItem[]
+
+  @@map("notification_batches")
+}
+
+model NotificationBatchItem {
+  id        String   @id @default(uuid())
+  batchId   String
+  channelId String
+  logId     String?  @unique
+  status    String   @default("pending") // pending, sent, failed
+  createdAt DateTime @default(now())
+
+  batch   NotificationBatch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  channel NotificationChannel @relation(fields: [channelId], references: [id])
+  log     NotificationLog?    @relation(fields: [logId], references: [id])
+
+  @@map("notification_batch_items")
+  @@index([batchId, status])
+}
+
+model NotificationLog {
+  id          String    @id @default(uuid())
+  channelId   String
+  templateId  String?
+  batchItemId String?   @unique
+  status      String    // pending, success, failed, retrying
+  priority    String    @default("normal") // low, normal, high, urgent
+  payload     Json      // 送信内容
+  error       Json?     // エラー情報（失敗時）
+  retryCount  Int       @default(0)
+  maxRetries  Int       @default(3)
+  nextRetryAt DateTime?
+  deliveredAt DateTime?
+  expiresAt   DateTime?
+  tags        String[]  @default([])
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  channel    NotificationChannel  @relation(fields: [channelId], references: [id])
+  template   NotificationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  batchItem  NotificationBatchItem?
+  attempts   DeliveryAttempt[]
 
   @@map("notification_logs")
   @@index([channelId])
   @@index([createdAt])
+  @@index([status])
+  @@index([nextRetryAt])
+}
+
+model DeliveryAttempt {
+  id          String   @id @default(uuid())
+  logId       String
+  attemptNumber Int
+  status      String   // success, failed
+  error       Json?
+  latencyMs   Int?     // Delivery latency in milliseconds
+  responseData Json?   // Response from external service
+  attemptedAt DateTime @default(now())
+
+  log NotificationLog @relation(fields: [logId], references: [id], onDelete: Cascade)
+
+  @@map("delivery_attempts")
+  @@index([logId, attemptNumber])
 }
