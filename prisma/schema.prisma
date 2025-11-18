@@ -1,0 +1,36 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model NotificationChannel {
+  id        String   @id @default(uuid())
+  type      String   // email, slack, discord, line, webhook
+  name      String
+  config    Json     // チャネル固有の設定（APIキー、Webhook URL等）
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  logs      NotificationLog[]
+
+  @@map("notification_channels")
+}
+
+model NotificationLog {
+  id        String   @id @default(uuid())
+  channelId String
+  channel   NotificationChannel @relation(fields: [channelId], references: [id])
+  status    String   // pending, success, failed
+  payload   Json     // 送信内容
+  error     Json?    // エラー情報（失敗時）
+  createdAt DateTime @default(now())
+
+  @@map("notification_logs")
+  @@index([channelId])
+  @@index([createdAt])
+}
